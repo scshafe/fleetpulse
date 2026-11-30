@@ -8,13 +8,15 @@ dependencies = [
     "starlette>=0.47",
     "uvicorn>=0.35",
     "httpx[http2]>=0.28",
+    "cryptography>=45",
 ]
 
 [project.scripts]
 fleetpulse-server = "fleetpulse_server.cli:main"
+fleetpulse-prober = "fleetpulse_server.prober:main"
 
 [dependency-groups]
-dev = ["pytest>=8.4"]
+dev = ["pytest>=8.4", "pytest-asyncio>=1.0", "h2>=4.1"]
 
 # uv's own build backend, pinned to the uv the repository uses (CI, image).
 [build-system]
@@ -25,6 +27,7 @@ build-backend = "uv_build"
 module-name = "fleetpulse_server"
 
 [tool.pytest.ini_options]
+asyncio_mode = "auto"
 testpaths = ["tests"]
 addopts = "-q"
 filterwarnings = ["ignore::DeprecationWarning"]

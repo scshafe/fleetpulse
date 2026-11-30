@@ -47,13 +47,13 @@ def main(argv=None) -> int:
 
     import uvicorn
 
-    from .api import make
+    from .runtime import build
     logging.basicConfig(level=logging.INFO)
     if args.cmd == "dev":
         from .dev import make_dev
         _, app = make_dev(config)
     else:
-        _, app = make(config)
+        _, app, _ = build(config)
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0
 

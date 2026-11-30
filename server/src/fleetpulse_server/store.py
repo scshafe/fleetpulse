@@ -16,6 +16,9 @@ CREATE TABLE IF NOT EXISTS transitions (
     reporter_id TEXT NOT NULL, check_id TEXT NOT NULL, at REAL NOT NULL,
     from_level TEXT, to_level TEXT NOT NULL, message TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS transitions_check ON transitions (reporter_id, check_id, at);
+CREATE TABLE IF NOT EXISTS notified (
+    reporter_id TEXT NOT NULL, check_id TEXT NOT NULL, bad_at REAL NOT NULL, open INTEGER NOT NULL,
+    PRIMARY KEY (reporter_id, check_id));
 CREATE TABLE IF NOT EXISTS devices (
     id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL UNIQUE,
     environment TEXT NOT NULL, created_at REAL NOT NULL);
@@ -129,6 +132,20 @@ class Store:
     def devices(self):
         with self._lock:
             return [dict(r) for r in self._db.execute("SELECT id, token, environment FROM devices ORDER BY id")]
+
+    def notified(self, reporter_id, check_id):
+        with self._lock:
+            return self._db.execute(
+                "SELECT bad_at, open FROM notified WHERE reporter_id=? AND check_id=?", (reporter_id, check_id)
+            ).fetchone()
+
+    def set_notified(self, reporter_id, check_id, bad_at, is_open):
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO notified (reporter_id, check_id, bad_at, open) VALUES (?,?,?,?) "
+                "ON CONFLICT (reporter_id, check_id) DO UPDATE SET bad_at=excluded.bad_at, open=excluded.open",
+                (reporter_id, check_id, bad_at, int(is_open)),
+            )
 
     def close(self):
         with self._lock:

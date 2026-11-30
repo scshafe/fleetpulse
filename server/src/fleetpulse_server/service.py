@@ -47,6 +47,11 @@ def self_reporter(config: Config) -> Reporter:
         "unexpected-reports": c("unexpected-reports", "No unexpected reports", "no reporter sent a check that is not declared"),
     }
     # Only what is in use: a self-check nothing reports would be stale forever.
+    server_probes = [ch.probe.every for r in config.reporters.values() for ch in r.checks.values()
+                     if ch.probe and ch.probe.runner == "server" and r.enabled]
+    if server_probes:
+        checks["prober"] = Check("prober", "Local prober running", "the backend's own prober finished a cycle recently",
+                                 max(SELF_FRESH_FOR, 3 * min(server_probes)))
     if config.push.key_path:
         checks["push"] = c("push", "Push alerts delivered", "the last push alert was accepted by APNs")
     return Reporter(SELF_REPORTER, "fleetpulse", "heartbeat", "fleetpulse", True, checks)
@@ -60,6 +65,8 @@ class Service:
         self.reporters: dict[str, Reporter] = dict(config.reporters)
         self.reporters[SELF_REPORTER] = self_reporter(config)
         self._rejected: deque[float] = deque()
+        # name -> () -> (level, message): self-checks the ticker reports (e.g. push health)
+        self.self_status: dict[str, Callable[[], tuple[str, str]]] = {}
         self.reconcile_all()  # a declared check that never reports is stale from now
 
     # ---- ingest -------------------------------------------------------
@@ -136,6 +143,9 @@ class Service:
         else:
             self.report_self("unexpected-reports", "ok", "", now)
         self.report_self("ticker", "ok", "", now)
+        for name, status in self.self_status.items():
+            level, message = status()
+            self.report_self(name, level, message, now)
         self.reconcile_all(now)
         self.store.prune(now - self.config.retention_days * DAY)
 
