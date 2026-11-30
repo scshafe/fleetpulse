@@ -62,13 +62,13 @@ class DesignTest(unittest.TestCase):
             with self.subTest(decision=number):
                 self.assertRegex(self.text, rf"(?m)^### D{number}\. ")
 
-    def test_each_decision_has_a_recommendation_and_alternatives(self):
+    def test_each_decision_is_recorded_with_its_alternatives(self):
         body = self.text.split("\n## Owner decisions\n", 1)[1]
         parts = re.split(r"(?m)^### D\d+\. ", body)[1:]
         self.assertEqual(len(parts), 12)
         for index, part in enumerate(parts, 1):
             with self.subTest(decision=index):
-                self.assertIn("**Recommendation", part)
+                self.assertIn("**Decided 2026-11-30", part)
                 self.assertRegex(part, r"Alternatives?:?\*{0,2}")
 
     def test_brief_sections_are_answered(self):

@@ -1,14 +1,17 @@
 # fleetpulse: design
 
-Status: **proposed**, 2026-11-29, for the owner to accept. Nothing past the
-skeleton is built until then. The brief ([brief.md](brief.md)) is fixed; this
-document is the designer's and is kept in step with the code.
+Status: **accepted 2026-11-30**, with the owner's changes to D3, D5, D6, D10
+and D11, recorded in [Owner decisions](#owner-decisions). The brief
+([brief.md](brief.md)) is fixed; this document is the designer's and is kept in
+step with the code.
 
-Every decision the owner must make is in [Owner decisions](#owner-decisions)
-(D1 to D12, one per open question in the brief). Everywhere else this document
-describes the design **as recommended**; where a recommendation is not
-accepted, the sections it touches change. Section headings say which decision
-a part depends on.
+The owner's direction for the whole design (D6): he cares less about hostile
+reporters than about **errors, outages and reliability, making sure things stay
+online**. Defences against a lying or hostile reporter are therefore kept
+proportionate and simple, and the effort goes into catching outages and errors.
+
+The decisions (D1 to D12, one per open question in the brief) are all made.
+Section headings say which decision a part depends on.
 
 Nothing here names a real host, address, account, check or status. Examples
 use made-up reporters (`demo-mailer`, `demo-sandbox`). The tailnet is written
@@ -21,8 +24,9 @@ what it finds out about them from outside). An iOS app and a home-screen
 widget show the result. The product is one sentence: **at a glance, is
 everything doing its job, and how old is what I am looking at.**
 
-Not in scope: being an alarm (see section 11), graphs, metrics storage,
-logs, anything that acts on a reporter (restart, fix).
+It also tells the owner when something breaks: the backend sends iOS push
+notifications (APNs) on a change to `failing` or `stale` (D3). Not in scope:
+graphs, metrics storage, logs, anything that acts on a reporter (restart, fix).
 
 ## 2. Terms
 
@@ -38,37 +42,40 @@ logs, anything that acts on a reporter (restart, fix).
   check.
 - **Heartbeat reporter**: sends its own reports. **Probe reporter**: is
   asked from outside; it sends nothing and holds nothing (section 5).
+  A **prober** is the process that asks; it may run on a different machine
+  from the backend (5.2).
 
 ## 3. How the brief's points are met
 
 | The brief says | The design |
 | --- | --- |
 | Silence is a failure | Every check has `fresh_for`. The backend computes the level a check *has now* from the time of its last report: past `fresh_until`, it is `stale`, whatever it last said. Nothing is `ok` by default: a check that has never reported is `stale` ("never reported"), so a forgotten or broken reporter is visible from the day it is declared (sections 6, 7). |
-| The collector is itself watched from elsewhere | The backend reports its own checks like any reporter and sends a heartbeat every minute to a dead-man's switch that runs on another machine, outside the fleet's network; that switch alerts when the heartbeat stops (D5, section 13). The app and the widget are the second watcher: they say so when the backend does not answer. |
+| The collector is itself watched from elsewhere | **Partly, by the owner's decision (D5).** The backend reports its own checks like any reporter, and the **app alone** watches the backend: the app and widget say so when it does not answer. There is no dead-man's switch, no hosted service and no second watcher. The remaining gap is stated in section 13: a dead backend sends no push and looks like "cannot reach". |
 | Never green from old data | Every row shows its age. The server computes levels; the app and the widget recompute them from `fresh_until` on the phone, so a snapshot ages correctly offline. A snapshot older than the refresh limit makes the whole display "unconfirmed": ok is drawn muted with its age, never as plain green (sections 9, 10). |
-| A widget is not an alarm | v1 does not pretend it is. Alarms stay on Telegram; an optional notifier sends transitions there (D3). WidgetKit's real limits are in section 10. |
+| A widget is not an alarm | The widget does not pretend to be one. The alarm path is an APNs push from the backend when a check turns `failing` or `stale` (D3). WidgetKit's real limits are in section 10. |
 | Checks mean "it does its job" | The registry holds named facts with a description and a `fresh_for` that is the job's own period, not "process exists". Liveness-only checks are discouraged in the declaring guide (section 8.3). |
-| Untrusted reporters get no credentials | Probe reporters hold nothing: the backend (or a prober) checks them from outside and decides the level itself from fixed fields it parses (D6, section 5.2). |
+| Untrusted reporters get no credentials | Probe reporters hold nothing: a prober checks them from outside and decides the level itself from fixed fields it parses (D6, section 5.2). The defences are small by design. |
 | A reporter cannot speak for another | A reporter's token is bound to its reporter id (or, for a prober, to an explicit list). The server derives the reporter from the token, never from the body, and refuses any check that is not that reporter's (section 12). |
 
-## 4. Architecture (as recommended)
+## 4. Architecture
 
 ```
  heartbeat reporters ──PUT report (bearer token)──┐
  (projects, jobs, VMs that may hold a token)      │
                                                   ▼
-                                    ┌───────────────────────────┐
- probe targets  ◄──── asked ────────│  fleetpulse server        │──► dead-man's switch
- (sandbox VM, sites)    from outside│  ingest · freshness ·     │    (another machine,
-                                    │  prober · SQLite          │     outside the fleet)
-                                    └─────────────┬─────────────┘
-                                                  │ GET /v1/overview (read-only token)
+ local probe targets ◄── asked ─────┌───────────────────────────┐
+ (on the backend's machine)         │  fleetpulse server        │──► APNs ──► the phone
+                                    │  ingest · freshness ·     │   (alert push on
+                                    │  local prober · push ·    │    failing / stale)
+ remote prober (on the target's     │  SQLite                   │
+ machine, e.g. the sandbox's host) ─┤                           │
+   PUT report, own token ──────────►└─────────────┬─────────────┘
+   asks its targets from there                    │ GET /v1/overview (read-only token)
                                                   │ over the tailnet
                                        ┌──────────┴──────────┐
                                        ▼                     ▼
                                    iOS app              widget (own fetch)
                                        └── shared snapshot (app group) ──┘
- optional: server ──transition──► Telegram (D3)
 ```
 
 Four parts, each with one job:
@@ -81,6 +88,8 @@ Four parts, each with one job:
 3. **Prober**: runs the probe reporters' checks from outside and feeds the
    results to ingest through the same code path as a report.
 4. **Read API**: one small snapshot document the app and widget fetch.
+5. **Push**: on a transition to `failing` or `stale` (and on recovery), sends
+   an APNs alert to the registered device (section 11).
 
 The server is a single process and a single SQLite file. It is small by
 choice: the fleet is one owner's, a few dozen checks at most.
@@ -104,13 +113,24 @@ sidecar that forwards it. A report is one HTTP request with a small JSON body
 
 ### 5.2 Probe reporters (the backend asks) and untrusted reporters (D2, D6)
 
-A probe reporter sends nothing. The backend asks. This is the only way a
-sandbox that **must hold no fleet key** can take part, and it is the better
-way to check a site or a VM for another reason: a dead reporter cannot report
-that it is dead, but it cannot be silent to a probe either.
+A probe reporter sends nothing. A **prober** asks. This is the only way a
+sandbox that **must hold no fleet key** can take part (the fleet's rules
+require it, and it is also the lightest option), and it is the better way to
+check a site or a VM for another reason: a dead reporter cannot report that it
+is dead, but it cannot be silent to a probe either.
 
-Probe kinds in v1, each declared in the server's configuration with its own
-schedule, timeout and rule:
+**Where the prober runs (D5, D6).** The assistant's sandbox VM lives on a
+different machine from the backend and is reachable only from the machine that
+hosts it. So the same program runs in two modes: *inside the server* for
+targets the backend's machine can reach, and as a **remote prober**
+(`fleetpulse-prober`, a small separate process) on the target's host. A remote
+prober asks its targets from there and reports to the backend over the tailnet
+with `PUT /v1/report`, using a token scoped to the reporters it is assigned
+(8.1). It holds that token and nothing else. The target holds nothing. A remote
+prober that stops is noticed like any silence: its checks go `stale`.
+
+Probe kinds in v1, each declared in the configuration with its own schedule,
+timeout and rule:
 
 - `http`: GET a URL; the rule maps the status code and, optionally, a small
   JSON body to a level. The body is parsed against a fixed schema, capped at
@@ -121,15 +141,13 @@ schedule, timeout and rule:
   target holds only the prober's *public* key. Nothing on the target can
   reach the fleet, and the output is data, never code (below).
 
-Rules for what a probe accepts from an untrusted target:
+What a probe accepts from a target (kept simple, per D6):
 
-- The **level is decided by the prober's rule**, from parsed fields
-  (booleans, numbers, enumerations), not taken from text the target wrote.
-- The **message** is chosen from a fixed set of strings per check
-  (`"ok"`, `"no answer"`, `"unexpected value"`), plus at most one number. The
-  target never controls what the owner reads.
-- Size, time and rate are capped. A target that returns garbage, hangs or
-  floods is a `failing` check, not a problem for the server.
+- The **level is decided by the prober's rule**, from parsed fields, not from
+  text the target wrote. The **message** is a fixed string per outcome
+  (`"ok"`, `"no answer"`, `"unexpected value"`) plus at most one number.
+- Size and time are capped (4 KB, a timeout). A target that returns garbage or
+  hangs is a `failing` check, not a problem for the prober.
 - A probe that cannot run at all (the prober is down, the network is cut) does
   not produce `ok`: no result arrives, the check goes `stale`. So the prober's
   own silence is caught by the same rule as everyone's.
@@ -138,17 +156,17 @@ What a probe can see from outside is limited to what is observable from
 outside: reachability, an answering health endpoint, a timestamp or counter
 the target exposes read-only, the age of an effect the target has on the
 world. The design does **not** pretend a sandbox's internal state can be
-vouched for by the sandbox. For the owner's assistant sandbox, check design is
-an owner-session task in M5 (section 15) because it depends on what the
-sandbox exposes; the design only fixes the mechanism.
+vouched for by the sandbox. For the owner's assistant sandbox, which facts to
+probe depends on what the sandbox exposes; that is decided with the owner
+session in M5 (section 15). The design fixes the mechanism.
 
 ### 5.3 The backend as a reporter
 
 The server has a reporter of its own, `fleetpulse`, with checks such as "the
-database accepts writes", "the prober's last cycle finished within its
-interval" and "the dead-man's switch accepted the last heartbeat". It uses the
-same freshness engine, so a stalled prober is a stale check, not a quiet
-omission.
+database accepts writes", "the local prober's last cycle finished within its
+interval", "the last APNs push was accepted" and "unexpected reports". It uses
+the same freshness engine, so a stalled prober is a stale check, not a quiet
+omission. (It cannot report that the whole server is down; section 13.)
 
 ### 5.4 Projects whose agent cannot reach the backend (D7)
 
@@ -215,18 +233,26 @@ of a few hundred KB after a year of transitions; no tuning is needed.
   runs as a non-root user.
 - **Ticker:** every 15 seconds the server re-evaluates every check and
   records a transition when an effective level changes (including to `stale`).
-  This is for history and the notifier; the API never waits for it, because it
+  This is for history and the push alerts; the API never waits for it, because it
   computes the level from the clock on each request.
-- **Prober:** an asyncio loop inside the same process, one task per probe with
-  a timeout. Splitting it into a second process on another host is possible
-  because it talks to ingest through the same interface (a prober holds a
-  token scoped to the reporters it is assigned).
+- **Prober:** an asyncio loop, one task per probe with a timeout. In the
+  server it feeds ingest directly; as `fleetpulse-prober` on another host it
+  does the same through `PUT /v1/report`, so there is one probe
+  implementation and one ingest path. The remote prober reads a small TOML of
+  its own (its targets, its backend URL, its token file).
+- **Push (D3):** on a transition of a check's effective level to `failing` or
+  `stale`, and when a reporter returns to `ok`, the server sends an APNs alert
+  to every registered device. De-duplication: at most one alert per check per
+  15 minutes while it stays bad, and one "recovered" per check. A failed push
+  is a check of the `fleetpulse` reporter, not a silent drop. The APNs client
+  is behind an interface with a fake used in all tests and in dev mode; the
+  real one needs the owner's key (section 14, M2).
 - **Configuration** lives outside git: a TOML file (reporters, checks, probe
-  rules, `fresh_for`) and a directory of secret files (token hashes, the
-  notifier's bot credential if D3 asks for one, the dead-man's switch URL),
-  mounted into the container. The repository holds only a schema, a fully
+  rules, `fresh_for`) and a directory of secret files (token hashes, the APNs key and
+  its key and team ids), mounted into the container. The repository holds only a schema, a fully
   made-up example file, and the code that validates both. Real files are the
-  owner's; the server refuses to start on a config it cannot validate.
+  owner's; the server refuses to start on a config it cannot validate. The
+  configuration is one central file (D7).
 - **Clock:** the server compares its clock with the phone's through the
   `server_time` field in every snapshot and the app warns when they differ by
   more than a minute (a wrong server clock would silently age everything).
@@ -253,9 +279,9 @@ Authorization: Bearer <reporter token>
 }
 ```
 
-- The reporter is the token's reporter. There is no reporter id in the body to
-  trust. A prober's token also names the reporters it may speak for, and the
-  body then carries `"reporter": "<id>"` which must be in that list.
+- The reporter is the token's reporter. A prober's token names the reporters it
+  may speak for (the remote prober's targets), and the body then carries
+  `"reporter": "<id>"`, which must be in that list.
 - `level` is `ok`, `warning` or `failing`. `stale` cannot be reported.
 - `message` is at most 200 characters, plain text, shown as text only.
 - Any check id that is not declared for that reporter makes the whole request
@@ -263,8 +289,13 @@ Authorization: Bearer <reporter token>
   "unexpected reports" check (so a typo does not look like silence in the
   wrong place, and it is noticed). A partial write never happens.
 - Idempotent: the same body twice is harmless; reports carry no sequence.
-- Limits: 64 KB body, and a rate limit per token that makes a flooding
-  reporter cost only itself.
+- Limits: 64 KB body.
+
+Device registration for push (the read token's holder only):
+`POST /v1/devices {token, environment}` and `DELETE /v1/devices/{id}`, as in
+Parley (`environment` is `sandbox` or `production`; a `410` from APNs forgets
+the device). The push payload carries a fixed alert and the check's id, never
+the message text, because pushes pass through Apple.
 
 ### 8.2 Read (the app, the widget, and nothing else)
 
@@ -335,8 +366,9 @@ SwiftUI, iOS 26 floor, built on `scshafe-ios` (`ScshafeTokens` and
 - **Reporter detail.** Its checks with level, message, the age and "since";
   tap a check for the transition list and the 30-day up-ratio.
 - **Settings.** Backend address, the read token (Keychain, shared with the
-  widget through a keychain access group), the time of the last successful
-  refresh, and the clock-skew warning.
+  widget through a keychain access group), notification permission and the
+  registered device, the time of the last successful refresh, and the
+  clock-skew warning.
 - **Not reachable.** When a refresh fails the app keeps showing the last
   snapshot, dimmed, under a `SuiBanner` ("Cannot reach fleetpulse. Showing
   data from 25 min ago."), and every level is recomputed from `fresh_until`.
@@ -346,16 +378,21 @@ SwiftUI, iOS 26 floor, built on `scshafe-ios` (`ScshafeTokens` and
 **Levels as tones.** `ok`, `warning` and `failing` map to Sui's `ok`, `warn`
 and `danger` tones. Sui has no stale tone. Stale needs to be loud (it is a
 problem) and distinguishable from failing (we do not know vs we know it is
-bad). Proposed: tone `danger`'s palette with a distinct symbol
+bad). Decided (D10): tone `danger`'s palette with a distinct symbol
 (`clock.badge.exclamationmark`) and the word "Stale"; colour is never the
-only signal (Sui already guarantees a symbol per tone). Whether `scshafe-ios`
-should gain a `stale` tone is an owner-session question, noted in D10.
+only signal (Sui already guarantees a symbol per tone). No change to
+`scshafe-ios`.
 
 **State.** One snapshot model (`Overview`) decoded from the interface, one
 `Cache` that writes the last good snapshot to the app group container with
 its `fetchedAt`, and one pure function `effective(level:at:)` shared with the
 widget through a small local Swift package (`FleetpulseKit`, tests run with
 `swift test` and no simulator).
+
+**Notifications.** The app registers for push once the owner allows them
+(entitlement `aps-environment`, the environment taken from the embedded
+profile, as Parley does). A tap on a push opens the reporter. The app suppresses
+the banner for a check already on screen.
 
 **Background:** `BGAppRefreshTask` keeps the app snapshot warm when iOS
 allows; like widgets, it is opportunistic and the design assumes it will often
@@ -418,8 +455,9 @@ possibly much less. That is why section 3's "widget is not an alarm" and
 5. **Reload policy `.after(date)`** with a date about 15 minutes ahead,
    because asking for a shorter one is not honored (the 5 minute floor) and
    asking for none lets the system pick. The real cadence is measured in M4.
-6. **No dependence on a server push** in v1. Optional v2: the backend sends a
-   widget push on transitions so a change appears sooner when iOS allows it.
+6. **Alert pushes (D3) are separate from widget pushes.** A visible APNs alert
+   reaches the owner at once; it does not refresh the widget. Widget pushes
+   (`content-changed`) stay a possible v2 addition.
 
 ### 10.3 Families and content
 
@@ -427,13 +465,15 @@ possibly much less. That is why section 3's "widget is not an alarm" and
 | --- | --- |
 | Small | The fleet roll-up (large glyph, word, count of problems) and the age. |
 | Medium | Roll-up and the up-to-4 worst reporters, each a chip, name and age. |
-| Large (optional, M4 if cheap) | Up to 8 reporters, worst first, with the worst check's message. |
+| Large | Up to 8 reporters, worst first, with the worst check's message. |
 | Lock Screen circular | Roll-up glyph and the problem count. |
 | Lock Screen rectangular | Roll-up, the worst reporter's name, and its age. |
 | Lock Screen inline | "2 failing · 14:05" |
 
-Configuration in v1: none (one widget, the whole fleet). A later widget
-intent can filter by group.
+Configuration in v1: none (one widget, the whole fleet; no group filter,
+D10). **A refresh button** on the Medium and Large families: a tap performs an
+app intent, which Apple documents as not counted against the budget, so it is a
+reliable manual refresh.
 
 Tap opens the app (to the reporter if one is shown). The widget draws the same
 tones as the app (`ScshafeTokens` is a separate product so the extension
@@ -443,42 +483,39 @@ need not link components it does not use).
 
 How often iOS actually refreshes the widget for this owner, whether a widget
 extension's request reaches the backend through the Tailscale VPN the same
-way the app's does, and whether free-account provisioning with an app group
-holds up (D11). M4's acceptance includes a debug counter of timeline loads and
+way the app's does, and whether the widget extension runs well on the owner's
+phone. M4's acceptance includes a debug counter of timeline loads and
 their timestamps, and the numbers go into this document.
 
 ## 11. How a failure travels to the owner's eyes
 
 **A. A check says `failing` (a backup job fails).**
-Job → `PUT /v1/report` → ingest stores it, records a transition →
-the next fetch carries it. The owner sees it **when the app is opened, or the
-widget next refreshes (15 to 60 min typical), or never if neither
-happens**. For v1 this is not an alarm. If the owner needs to hear about it
-at once: D3's Telegram notifier sends a message on the transition within 15
-seconds of the ticker.
+Job → `PUT /v1/report` → ingest stores it and records a transition → the
+server sends an APNs alert (fixed text, the check's id) → the owner's phone
+shows it at once. The snapshot carries it to the app and, at its next refresh,
+the widget.
 
 **B. A reporter goes silent (the mailer's host dies).**
-No report arrives. At `fresh_until` the check is `stale`; the ticker records
-the transition within 15 s; the snapshot shows it; the widget, which already
-holds the `fresh_until` it was given, shows it stale at that moment even if it
-was not refreshed. (Visible on the phone within the widget's existing refresh
-cadence, exactly like A; D3 decides whether a message is sent.)
+No report arrives. At `fresh_until` the check is `stale`; the ticker records the
+transition within 15 s and sends the same alert. The widget, which already holds
+the `fresh_until` it was given, shows it stale at that moment even if it was
+not refreshed.
 
 **C. A probe target is down (the sandbox).**
-The probe returns a failure or times out → `failing` with a fixed message. If
-the prober itself stops, no results arrive → `stale` as in B.
+The prober gets a failure or times out → `failing` with a fixed message → as A.
+If the prober (local or remote) stops, no results arrive → `stale` → as B.
 
-**D. The backend dies or the network between it and the phone is cut.**
-The app and widget get no answer. They keep the last snapshot, say "cannot
-reach fleetpulse" and the age, recompute levels from `fresh_until` (so
-everything goes stale on schedule), and after 60 min the widget says
-"unconfirmed". Independently the dead-man's switch stops receiving the
-heartbeat and alerts through its own channel (D5). Which means the one failure
-mode that no part of fleetpulse can report on its own, "fleetpulse is down",
-is reported by something that does not run on the same machine.
+**D. The backend dies, or the network between it and the phone is cut.**
+No push can be sent by a dead backend, so the owner is **not told**. The app and
+widget get no answer; they keep the last snapshot, say "cannot reach
+fleetpulse" and the age, recompute levels from `fresh_until` (so everything goes
+stale on schedule), and after 60 min the widget says "unconfirmed". This is the
+accepted gap (D5): fleetpulse's own death is noticed only when the owner looks
+at the app or widget, and looks like "cannot reach". Section 13 states it.
 
 **E. The phone is off the tailnet (D4).**
-Same as D, from the phone's side only: banner, aged levels, unconfirmed.
+Same as D, from the phone's side only: banner, aged levels, unconfirmed. Alert
+pushes still arrive (APNs does not need the tailnet) if the backend is up.
 
 ## 12. Authentication and authorization (D9)
 
@@ -490,8 +527,7 @@ Same as D, from the phone's side only: banner, aged levels, unconfirmed.
 - **Readers:** one read-only token per device, stored in the phone's Keychain
   (shared with the widget). It cannot write and cannot see tokens. Every read
   is logged without the token.
-- **No credentials in git.** Token hashes, the notifier credential and the
-  switch URL live in the fleet's secret directory. The repository's fixtures
+- **No credentials in git.** Token hashes and the APNs key live in the fleet's secret directory. The repository's fixtures
   use obviously fake tokens that the tests check are rejected in
   production mode.
 - **Transport:** over the tailnet the transport is already encrypted; the
@@ -499,24 +535,34 @@ Same as D, from the phone's side only: banner, aged levels, unconfirmed.
   and the app refuses a non-https URL except loopback in debug.
 - **Untrusted reporters hold nothing (D6):** their identity is the prober's
   rule, not a token.
-- **A compromised heartbeat reporter** can change only its own checks (lie
-  about itself), cannot read the fleet and cannot cause a different
-  reporter's check to turn ok. A compromised read token reveals the fleet's
-  state and nothing else.
+- Kept simple on purpose (D6): a token binds a reporter to its own checks, and
+  that is the whole defence. There is no per-token rate limiting or anomaly
+  detection; a misbehaving reporter shows up as noisy or failing checks, which
+  is what the owner is watching for anyway.
 
-## 13. Deployment and watching the watcher (D5)
+## 13. Deployment and what watches the backend (D5)
 
-- **Where it runs:** one always-on fleet node, deployed the way the owner's
-  other services are (container image, health path `/healthz`, a backup of
-  its data directory, a consistent SQLite copy as in Parley). Choice of node
-  and the door in front are owner decisions (D5, D4).
-- **Dead-man's switch:** the server GETs a URL every minute **only if** all
-  of its own checks are within their freshness (so a wedged prober stops the
-  heartbeat; a heartbeat that merely proves the process is alive is not
-  enough). A service on another machine, outside the fleet's network, alerts
-  when the heartbeats stop for a grace period (D5 gives the options). The
-  switch's URL is a secret and lives in the fleet's secret directory.
-- **Second watcher:** the app and widget, as in section 11 D.
+- **Where it runs:** the owner's production machine, the always-on node where
+  his other deployed services run, deployed the way they are (container
+  image, health path `/healthz`, a backup of its data directory with a
+  consistent SQLite copy as in Parley). The door in front is the owner's usual
+  one (D4).
+- **The remote prober** runs on the machine that hosts the assistant's sandbox
+  (the sandbox is reachable only from there), as a small service or a systemd
+  unit there, and reaches the backend over the tailnet. Installing it and its
+  token is an owner step (M5).
+- **What watches the backend: the app alone** (D5). The app and the widget say
+  "cannot reach fleetpulse" with the age of the last data, and age every level
+  on the phone. There is no dead-man's switch, no hosted service and no second
+  watcher.
+- **The remaining gap, plainly:** if the backend dies or cannot be reached, no
+  push is sent, because the thing that sends pushes is the thing that died. The
+  owner finds out only by opening the app or looking at the widget, where it
+  shows as "cannot reach fleetpulse" (and, on the widget, "unconfirmed" after
+  60 minutes). A failure in the checked fleet that happens while the backend is
+  down is not seen at all until it is back. This was accepted knowingly; the
+  design does not hide it. It can be closed later without changing the interface
+  (an external heartbeat watcher is the usual way).
 - **Backup and restore:** the data directory holds the state; losing it loses
   history only (every check goes stale until its next report, which is the
   right outcome). Config and secrets are backed up with the fleet's usual
@@ -532,7 +578,7 @@ Same as D, from the phone's side only: banner, aged levels, unconfirmed.
   `macos-26` job that builds the app and widget with the Xcode 26 toolchain, runs
   `FleetpulseKit`'s `swift test` and the app's tests in the simulator
   against a dev-mode server with made-up reporters. This is how Parley's CI
-  already works. The project file is generated from a spec (XcodeGen, as in
+  already works. CI is unsigned and never holds signing material. The project file is generated from a spec (XcodeGen, as in
   Parley), so the Xcode project is not hand-merged.
 - **Server tests (the ones that matter):** freshness engine under a fake
   clock (every boundary: exactly at `fresh_until`, never reported, clock
@@ -546,9 +592,17 @@ Same as D, from the phone's side only: banner, aged levels, unconfirmed.
   entries, the unconfirmed entry, rounding earlier); view states (all four
   levels, unconfirmed, unreachable, empty) as snapshot images, using the same
   snapshot approach as `scshafe-ios`.
-- **Signing and delivery** are the owner session's work (the brief). The
-  options (free Apple ID build that expires in 7 days; paid membership with
-  TestFlight, whose builds last 90 days, and push) are in D11.
+- **Signing and delivery (D11)** are the owner's. The owner has a paid Apple
+  Developer Program membership and installs **directly from his MacBook Air**
+  (8 GB of memory); no TestFlight for now. That Mac must be shown early to
+  build the app and widget at all, so the first thing in the app milestone is
+  an owner step with exact instructions (`docs/air-build.md`, written in M3
+  with the project) that builds the generated project on the Air and reports
+  the result and the build time before any more app work. The project is kept
+  light for it: no large dependencies, `swift test` for the logic package, and
+  nothing that needs more than a normal Xcode build.
+- **Push keys:** the APNs key is the owner's, a secret outside git. The server
+  side is built and tested against a fake APNs until it is placed (M2).
 
 ## 15. Milestones
 
@@ -557,14 +611,14 @@ green and CI green. "Owner step" marks what only the owner session can do.
 
 | M | What | Done when |
 | --- | --- | --- |
-| M0 | This design accepted; D1 to D12 answered. | The owner has answered the decisions in the PR; the design is updated to match. |
+| M0 | This design accepted, D1 to D12 decided (2026-11-30). | Merged. |
 | M1 | Server core: config schema and validation, store, ingest with authorization, freshness engine, snapshot and history API, `fleetpulse` self-reporter, dev mode with made-up reporters. Image builds locally. | Tests above pass under `./scripts/verify`; `GET /v1/overview` from dev mode matches the contract in section 8. |
-| M2 | Prober (`http`, `tcp`, `command`), the dead-man's heartbeat, the optional Telegram notifier (D3). | Hostile-target tests pass; a stopped prober makes its checks stale in the dev server. |
-| M3 | `FleetpulseKit` and the app: overview, detail, settings, cache, the not-reachable state, the clock-skew warning. Sui components. macOS CI job. | App tests pass in the simulator against the dev server; every state has a snapshot test. |
-| M4 | The widget: timeline provider, all families, unconfirmed state, a debug counter of timeline loads. | Provider tests pass; on the owner's phone: the real cadence measured and recorded here, staleness shown on schedule in a widget left alone for 90 min. **Owner step: a build on the phone.** |
-| M5 | Deploy and the first reporters: the server on its node, the dead-man's switch armed, the first reporter live (the assistant's sandbox VM, checked from outside, section 5.2). | **Owner steps:** node, door, tokens, config, switch, runner if the lane needs one. The owner sees the first check on the phone, then the check is broken on purpose and turns stale/failing on the phone and, if D3 says so, in Telegram. |
-| M6 | More reporters, one at a time, each with its declaration reviewed against section 8.3. | Each reporter shown, aged and dead-man tested once. |
-| v2 | Candidates only, not planned: APNs alerts (needs the paid membership), widget push, widget configuration by group, history charts. | Owner decides after living with v1. |
+| M2 | Probers (`http`, `tcp`, `command`) in the server and as `fleetpulse-prober`, device registration, the push sender (transitions, de-duplication, recovery) against a fake APNs with the real HTTP/2 client tested against a local HTTP/2 fake. | Hostile-target tests pass; a stopped prober makes its checks stale; a transition produces one push in the fake. **Owner step, later:** the APNs key. |
+| M3 | **First, an owner step: the Air build test.** Then `FleetpulseKit` and the app: overview, detail, settings, notifications, cache, the not-reachable state, the clock-skew warning. Sui components. macOS CI job. | The owner has built the generated project on the Air and reported time and result; app tests pass in the simulator against the dev server; every state has a snapshot test. |
+| M4 | The widget: provider, all families, refresh button, unconfirmed state, a debug counter of timeline loads. | Provider tests pass; on the owner's phone the real cadence is measured and recorded here, and staleness shows on schedule in a widget left alone for 90 min. **Owner step: a build on the phone.** |
+| M5 | Deploy and the first reporters: the server on the production machine, the remote prober on the sandbox's host, the first reporter live (the assistant's sandbox VM, checked from outside). | **Owner steps:** door, tokens, config, the APNs key, the prober's install, the runner if the lane needs one. The owner sees the first check on the phone, breaks it on purpose, and gets a push. |
+| M6 | More reporters, one at a time, each with its declaration reviewed against section 8.3. | Each reporter shown, aged, and push-tested once. |
+| v2 | Candidates only: widget push, an external watcher for the backend (closing the gap in section 13), group filter, history charts. | The owner decides after living with v1. |
 
 The sandbox VM is the first reporter because it is the case the design is for:
 an untrusted target, no credential, checked from outside. If its checks need
@@ -573,16 +627,18 @@ the owner session.
 
 ## Owner decisions
 
-Twelve decisions, one per question in the brief. Each has my recommendation,
-the alternatives and what choosing costs. None is decided here. Two of the
-recommendations (D3 and the first reporter in D12) agree with the owner
-session's own stated opinion; I give my reasons so that the owner can check
-them rather than take the agreement as given.
+All twelve were decided by the owner on **2026-11-30**, one at a time. Each entry
+records the decision first, then what it costs and the alternatives that were
+not chosen. Where the owner changed my recommendation (D3, D5, D6, D10, D11)
+the entry says so and the design follows the decision. The owner's note on D6
+applies to the whole design: **errors, outages and reliability matter more than
+hostile reporters**, so the defences against a lying reporter stay small and
+the effort goes into catching things that are down.
 
 ### D1. Backend: our own small service, or an open-source tool behind our interface
 
-**Recommendation: our own small service (Python, Starlette, SQLite), with the
-interface in section 8 as the contract.** About a thousand lines, mostly the
+**Decided 2026-11-30: our own small service (Python, Starlette, SQLite), as
+recommended, with the interface in section 8 as the contract.** About a thousand lines, mostly the
 freshness engine, ingest authorization and the prober. Because the app talks
 only to our interface, this can be swapped for an adapter over one of the
 tools later without an app release; that is a real option, not a hedge.
@@ -614,224 +670,149 @@ wants an existing tool. Healthchecks is a clean heartbeat model but cannot
 probe a sandbox from outside. Uptime Kuma has no usable read interface in what
 I read.
 
-Alternatives: **Gatus behind an adapter** (second choice; add an M1 spike
+Alternatives (not chosen): **Gatus behind an adapter** (second choice; add an M1 spike
 that confirms how it reports a missed heartbeat), **Healthchecks behind an
 adapter** (if cron-style jobs dominate the fleet), **Uptime Kuma** (not
 recommended).
 
 ### D2. How a status arrives: heartbeat, probe, or both
 
-**Recommendation: both, by reporter kind.** A reporter that can hold a token
-and runs on its own schedule sends (heartbeat); a target that is untrusted, or
-not ours to modify, is probed. Silence is noticed the same way for both: no
-fresh result by `fresh_until` makes the check `stale` (sections 5, 6).
-
-Alternatives: **heartbeat only** (simplest server, but the sandbox cannot take
-part without a credential, and a dead reporter has to be noticed by absence
-alone); **probe only** (the backend needs a path to every target and
-credentials to ask some of them, and facts only the reporter knows, such as
-"the last backup finished", have to be exposed as probes). Cost of both: two
-code paths; kept small because both end in the same ingest function.
+**Decided 2026-11-30: both, by reporter kind, as recommended.** A reporter that
+can hold a token and runs on its own schedule sends (heartbeat); a target that
+is untrusted, or not ours to modify, is probed. Silence is noticed the same way
+for both: no fresh result by `fresh_until` makes the check `stale` (sections 5,
+6). Cost: two code paths, kept small because both end in the same ingest
+function. Alternatives (not chosen): heartbeat only; probe only.
 
 ### D3. Alarms in v1
 
-**Recommendation: the app is the overview; alarms stay on Telegram. Add a small
-optional notifier that sends a Telegram message when a check changes to
-`failing` or `stale` (at most one message per check per hour, one summary on
-recovery) in M2, switched on by the owner.** Reasons: the widget cannot be an
-alarm (section 10.1); iOS push alerts need a paid membership, a push key and
-signing, all owner steps (D11), and push is not needed for the value of v1;
-Telegram is where the owner already looks. The gap this leaves without the
-notifier: a failure only fleetpulse can see would reach the owner only when
-the phone is looked at. That is why I propose the notifier. It needs a bot
-credential, which is an owner step and a secret outside git.
-
-Alternatives: **overview only, no notifier** (least to build, the gap above);
-**APNs alerts from the backend** (the right long-term alarm; blocked on D11,
-adds device-token handling and a push key; can be added in v2 without changing
-the interface); **both Telegram and APNs** (belt and braces, double the
-maintenance).
+**Decided 2026-11-30 (changed from the recommendation): iOS push from the
+backend in v1 (APNs). The Telegram notifier is dropped.** The app is the
+overview and the push is the alarm. The owner already has a paid Apple Developer
+Program membership. The push key is an owner step and a secret outside git; the
+server side is built and tested against a fake APNs until it is placed (M2, M5).
+Design consequences: the push sender and device registration (sections 7, 8.1),
+notification handling in the app (section 9), the failure path (section 11), and
+the entitlement in the build (section 14). The pushed text is fixed and never
+carries a check's message, because pushes pass through Apple. Cost: the
+backend holds a push key and device tokens; and the push cannot fire when the
+backend itself is down (D5). Alternatives (not chosen): overview only, with
+alarms on Telegram (the recommendation); both Telegram and APNs.
 
 ### D4. How the phone reaches the backend
 
-**Recommendation: over the tailnet only**, through the same kind of door the
-owner's other services use. Nothing is exposed to the internet. Off the
-tailnet, the app and widget show the last snapshot aged, a "cannot reach
-fleetpulse" banner, and the widget becomes "unconfirmed" after 60 minutes
-(sections 9, 10, 11 E). It is the behavior the brief asks for ("say so when
-they could not refresh").
-
-Alternatives: **a public hostname with the read token** (works from anywhere,
-including mobile data; costs an internet-facing service whose failure mode is
-the owner's fleet state being readable by anyone with the token, and a new
-part to keep patched); **tailnet plus a public read-only relay of the snapshot
-only** (the widget works from anywhere; costs a second deploy and publishes
-fleet state to a third party's host). One thing to confirm on a device in M4:
-that the widget extension's traffic goes through the Tailscale VPN like the
-app's. If it does not, this decision is reopened.
+**Decided 2026-11-30: over the tailnet only, as recommended**, through the same
+kind of door the owner's other services use. Off the tailnet the app and widget
+show the last snapshot aged, a "cannot reach fleetpulse" banner, and the widget
+becomes "unconfirmed" after 60 minutes (sections 9, 10, 11 E). Alert pushes
+arrive without the tailnet. To confirm on a device in M4: that the widget
+extension's traffic goes through the Tailscale VPN like the app's; if it does
+not, this decision is reopened. Alternatives (not chosen): a public hostname
+with the read token; the tailnet plus a public read-only relay of the snapshot.
 
 ### D5. Where the backend runs and what watches it
 
-**Recommendation: one always-on fleet node, deployed like the owner's other
-services, watched by (a) a dead-man's switch on another machine outside the
-fleet's network that alerts when the heartbeat stops, and (b) the app and
-widget saying so when the backend does not answer.** The node is the owner's
-choice. The switch must not share fate with the backend: not the same
-machine, not the same power and network, not only reachable through the
-tailnet. A hosted heartbeat service on its free tier is enough, the only data
-it holds is a URL and a name; the owner may prefer a second machine instead.
-
-Alternatives: **a second fleet node probes `/healthz` and alerts through
-Telegram** (no outside service; the two nodes may still share a power or
-network failure, and the watcher is part of the fleet to maintain);
-**a self-hosted Healthchecks or Gatus on another machine** as the switch
-(more to run, no outside party); **the app alone** (not enough: it only works
-when someone looks). Which node, and which switch, are questions for the
-owner.
+**Decided 2026-11-30 (changed from the recommendation): the backend runs on the
+owner's production machine, the always-on node where his other deployed services
+run. What watches it is "the app alone": no dead-man's switch, no hosted service,
+no second watcher.** The dead-man's switch is removed from the design and the
+milestones. **The remaining gap, stated plainly (section 13): a dead backend
+sends no push and looks like "cannot reach fleetpulse" in the app and widget.**
+The owner is told of the backend's own death only when he looks. Consequence
+for the design: the assistant's sandbox VM is on a different machine and is
+reachable only from the machine that hosts it, so its prober runs there as the
+separate `fleetpulse-prober` and reports to the backend over the tailnet
+(sections 4, 5.2, 7, 13). Alternatives (not chosen): a dead-man's switch on
+another machine; a second fleet node probing `/healthz`; a self-hosted watcher.
+An external watcher can be added later without changing the interface (v2).
 
 ### D6. Untrusted reporters
 
-**Recommendation: probe them from outside.** The sandbox holds only a
-restricted public key (if the `command` probe is used) or nothing at all (if
-`http` or `tcp` is enough). The prober decides the level from parsed fields
-and fixed messages (section 5.2); the sandbox's text never reaches the owner.
-
-Alternatives: **a write-only token scoped to the sandbox's own checks**
-(allowed by the brief: "they can state only their own checks and nothing
-else"; weaker, because the token sits where an attacker would look for it and
-the sandbox can lie about itself; its blast radius is limited to its own
-checks); **both** (probe for what can be seen from outside, and a token for
-facts only the inside knows, with the output labeled as self-reported). The
-second is where I would go if the outside view turns out too thin; the design
-supports it without changes. Cost of the recommendation: a sandbox's internal
-state that is not visible from outside cannot be checked.
+**Decided 2026-11-30: probe from outside** (the owner's words were "whichever
+is lighter or more sensible", plus that he is less focused on trustworthiness
+than on errors and reliability). The sandbox holds nothing, which the fleet's
+rules require anyway. The prober decides the level from parsed fields and fixed
+messages, with a size cap and a timeout, and that is the whole hostile-reporter
+defence. Direction for the whole design: keep hostile-reporter defences
+proportionate and simple, spend the effort on catching outages and errors. Cost:
+a sandbox's internal state that is not visible from outside cannot be checked.
+Alternatives (not chosen): a write-only token scoped to the sandbox's own
+checks; both.
 
 ### D7. How a project declares its checks, and agents without network access
 
-**Recommendation: declared in the fleet configuration, outside this
-repository, by the owner session, as a TOML file the server validates.** A
-check that is not declared cannot be reported and a declared check that never
-reports is `stale` from the first day, so a broken reporter cannot hide by
-never starting. A project (or its agent) that has a real fact to publish asks
-for it with `request file fleetpulse` in words ("the nightly export finished
-in the last 26 hours"); the owner session adds the declaration and a token.
-The agent is not given network access to the backend. Because the brief says
-real check lists stay out of the repository, a declaration file in each
-project's own repository is not used.
-
-Alternatives: **declarations in each project's repository** (nearest to the
-code; but the owner's rule against real check lists in public repositories
-makes it wrong for the public ones, and it needs a sync step to the server);
-**reporters declare themselves on first report** (no owner step; but a check
-that never reports is invisible, which breaks "silence is a failure", and a
-typo creates a phantom). Cost of the recommendation: every new check is an
-owner-session edit; for a few dozen checks I consider that acceptable.
+**Decided 2026-11-30: one central configuration file outside this repository,
+as recommended.** The owner session edits it; the server validates it. A check
+that is not declared cannot be reported, and a declared check that never
+reports is `stale` from the first day. A project that has a real fact to publish
+asks for it with `request file fleetpulse` in words. No agent gets network access
+to the backend. Cost: every new check is an owner-session edit. Alternatives
+(not chosen): declarations in each project's repository; reporters declaring
+themselves on first report.
 
 ### D8. Data model
 
-**Recommendation: as in section 6.** Four levels (`ok`, `warning`, `failing`,
-`stale`); severity order failing, stale, warning, ok; `fresh_for` per check,
-default three times its report interval; history is all transitions for 90
-days and the latest state; raw reports are not kept.
-
-Alternatives: **stale below warning** (if the owner thinks a quiet reporter is
-less serious than a degraded one; it changes only the sort order and
-roll-up); **a separate `unknown` level for "never reported"** (more precise,
-a fifth thing to read; I fold it into `stale` with a reason); **longer or
-shorter history** (1 year of transitions is still under 1 MB; raw reports
-would grow with report frequency and are only useful for debugging);
-**`fresh_for` as a fixed fleet default** (simpler; wrong for a daily job).
+**Decided 2026-11-30: as in section 6, as recommended.** Four levels (`ok`,
+`warning`, `failing`, `stale`); severity order failing, stale, warning, ok
+(**stale above warning**); `fresh_for` per check, default three times its report
+interval; history is all transitions for 90 days and the latest state; raw
+reports are not kept. Alternatives (not chosen): stale below warning; a separate
+`unknown` level; other history lengths; one fleet-wide `fresh_for`.
 
 ### D9. Who may write, who may read
 
-**Recommendation: a hashed bearer token per heartbeat reporter (write, own
-checks only), a token per prober scoped to explicit reporters, and one
-read-only token per device in the Keychain** (section 12). Simple, revocable,
-works for a widget extension without a login flow.
-
-Alternatives: **the owner's identity provider for readers**, as Parley does
-(an OIDC sign-in through the door; reuses the existing login and revocation;
-the widget has to refresh tokens inside an extension with a few seconds to run,
-which is fragile, and its refresh tokens can expire while the app is unused);
-**the tailnet identity as the only reader check** (nothing to manage, but any
-process on the tailnet that can reach the service can read, and the app has
-nothing to hold); **mutual TLS** (strong, heavy to run on a phone).
+**Decided 2026-11-30: simple tokens, as recommended** (section 12): a hashed
+bearer token per heartbeat reporter (write, own checks only), a token per prober
+scoped to explicit reporters, and one read-only token per device in the Keychain.
+Alternatives (not chosen): the owner's identity provider for readers, as Parley
+does; the tailnet identity alone; mutual TLS.
 
 ### D10. The widget
 
-**Recommendation: as in section 10.3** (small, medium, optional large, three
-Lock Screen families; one unconfigured widget for the whole fleet in v1;
-future entries for each `fresh_until`; "unconfirmed" after 60 minutes; age
-always shown; the timeline's `.after` date about 15 minutes ahead). The limits
-that drive this are quoted in 10.1.
-
-To decide with it: **(a) how stale tones look.** Sui has no stale tone;
-proposal in section 9 (danger palette, clock symbol, the word "Stale"); a
-`stale` tone in `scshafe-ios` is the alternative and an owner-session
-change. **(b) the unconfirmed time**: 60 minutes (the top of Apple's typical
-15 to 60 minute range) is my proposal; 30 shows "not refreshed" often,
-because the widget is often not refreshed that quickly. **(c) a configurable
-widget by group in v1**: skipped to keep M4 small.
-
-Alternatives: **a single small widget plus Lock Screen only**; **an
-interactive widget with a refresh button** (a tap performs an app intent,
-which is exempt from the budget, so it is a useful manual refresh; a small
-addition I would include if the owner wants it).
+**Decided 2026-11-30: the full Home and Lock Screen set as in section 10.3**
+(small, medium, large, and the three Lock Screen families), with these
+decisions: stale is drawn in the danger palette with a clock symbol and the word
+"Stale" (**no change to `scshafe-ios`**); the display becomes "unconfirmed" after
+**60 minutes**; **a refresh button is added** (Medium and Large; an app intent,
+which Apple documents as exempt from the budget); **no group filter in v1**.
+The limits that drive the design are quoted in 10.1. Alternatives (not chosen):
+a `stale` tone in `scshafe-ios`; unconfirmed after 30 minutes; a configurable
+widget by group; fewer families.
 
 ### D11. Getting the app onto the phone
 
-**Recommendation: CI builds and tests unsigned in the simulator on every PR
-(as Parley does); signed builds are made by the owner. The paid Apple
-Developer Program with TestFlight is what I recommend if D3 or v2 push will
-ever be wanted; until then the free route works for development.** What I
-found: a free account's provisioning expires after **7 days** (the app stops
-launching until rebuilt), allows only a few App IDs per week (each widget
-extension counts), and cannot sign the push capability; a paid membership
-(about $99 a year) gives TestFlight (each build lasts **90 days**) and APNs.
-The widget needs an app group, which a free account can sign according to one
-source I read; one forum report describes a widget keeping an expired free
-profile, so I would not rely on the free route for a widget that has to be
-reliable. Parley's own design notes the same paid-membership question as
-open (its P-Q1); its state is not stated here because I cannot see it.
-
-Alternatives: **free Apple ID, direct builds** (no cost; reinstall weekly; no
-push; the widget goes dark when the profile lapses, which for a health
-widget is the failure it is meant to prevent); **paid, direct installs to
-registered devices** (no TestFlight; 1 year); **paid, TestFlight** (my pick).
-Owner steps in either case: the account, the bundle ids and app group, the
-signing, the first install. CI never holds signing material.
+**Decided 2026-11-30 (changed from the recommendation): paid membership (the
+owner has one), direct installs from his MacBook Air, no TestFlight for now.**
+CI stays unsigned and never holds signing material. The Air has 8 GB of memory
+and the owner wants the build tested there early, so **the first step of the app
+milestone is an owner step with exact instructions**, which this project
+prepares (M3, section 14). Cost: a direct install is renewed with the provisioning
+profile rather than TestFlight's 90-day builds (how long a development profile lasts with a paid membership is to be confirmed in M4),
+and a build on a device needs the Air. Alternatives (not chosen): paid with
+TestFlight; a free Apple ID (rejected: 7-day expiry, no push).
 
 ### D12. The first reporters and milestones
 
-**Recommendation: milestones M0 to M6 as in section 15.** Reporters in
-order: (1) the `fleetpulse` self-reporter, free with M1; (2) the assistant's
-sandbox VM, checked from outside, because it is the case that decides whether
-the design is right: no credential, an untrusted target, a probe (this is also
-the owner session's suggestion); (3) one project that is a heartbeat reporter
-with a real "does its job" fact (a nightly job), to prove the token path; then
-the rest one at a time. **The app does not wait for M5:** M3 and M4 run
-against the dev-mode server's made-up reporters, so the phone side can be
-tried before any deploy.
+**Decided 2026-11-30: as designed (section 15), with the Air build test added at
+the start of the app milestone.** Reporters in order: the `fleetpulse`
+self-reporter (M1); the assistant's sandbox VM, checked from outside by the
+remote prober (M5); one real heartbeat reporter with a "does its job" fact; then
+the rest one at a time. The app does not wait for M5: M3 and M4 run against the
+dev-mode server's made-up reporters. Alternatives (not chosen): a real heartbeat
+reporter first; the app first on fixtures only; a thinner v1.
 
-Alternatives: **backend and one real heartbeat reporter first, sandbox
-later** (an easier first deploy, and the hard case is left until the system
-is already in use); **the app first on fixtures** (no real data; nothing to
-learn about the real cadence until M4 on a device anyway); **a thinner v1
-(M1, M3, M5 only), the widget after** (the widget is the part with the most
-unknowns, so doing it last delays learning; doing it first delays the
-overview).
+## Owner steps (what the project will ask for, in order)
 
-## What I need from the owner session
+Nothing blocks the server work (M1, M2). Then:
 
-Nothing until the design is accepted. After that, in order of when they block:
-
-- **M0:** answers to D1 to D12.
-- **M3 / M4:** a decision on the Apple account (D11) and a signed build on
-  the phone for M4's measurement.
-- **M5:** the node, the door, the tokens and fleet configuration, the
-  dead-man's switch, the runner or lane for `dev.toml [deploy]`, the Telegram
-  bot credential (if D3), and for the sandbox: the restricted key or the
-  health endpoint to probe.
+- **M3, first:** build the app project on the MacBook Air following the
+  instructions the project provides, and report the result and time.
+- **M4:** a signed build on the phone (bundle ids, app group, signing).
+- **M5:** the door, tokens and the central configuration file; the APNs key
+  (placed as a secret file, with its key id and team id); the lane for
+  `dev.toml [deploy]` and the runner it needs; installing the remote prober and
+  its token on the machine that hosts the sandbox; and what the sandbox exposes
+  to be probed.
 
 ## Sources read for this design
 
