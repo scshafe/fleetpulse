@@ -46,3 +46,4 @@ params = { kind = "service", name = "fleetpulse", date = "2026-11-29" }
 [identity]
 agent = "agent-fleetpulse"
 github = ["contents=write", "pull_requests=write", "issues=write", "workflows=write", "actions=write"]
+docker = true
