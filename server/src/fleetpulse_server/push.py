@@ -122,8 +122,12 @@ class ApnsClient:
         await self.http.aclose()
 
 
-def alert(kind: str, transition: Transition | None = None, n: int = 0) -> tuple[dict, str]:
+def alert(kind: str, transition: Transition | None = None, n: int = 0, reporter_name: str = "") -> tuple[dict, str]:
+    """The alert text is fixed. The only variable part is the reporter's display name (D3);
+    never a check's name or message."""
     text = TEXT[kind].format(n=n)
+    if transition and reporter_name:
+        text = f"{reporter_name}: {text}"
     payload = {"aps": {"alert": {"title": "fleetpulse", "body": text}, "sound": "default"}}
     collapse = "summary"
     if transition:
@@ -133,8 +137,10 @@ def alert(kind: str, transition: Transition | None = None, n: int = 0) -> tuple[
 
 
 class Dispatcher:
-    def __init__(self, store: Store, client, clock=time.time, *, batch_window=BATCH_WINDOW, quiet=QUIET_SECONDS):
+    def __init__(self, store: Store, client, clock=time.time, *, batch_window=BATCH_WINDOW, quiet=QUIET_SECONDS,
+                 names: dict[str, str] | None = None):
         self.store, self.client, self.clock = store, client, clock
+        self.names = names or {}  # reporter id -> display name
         self.batch_window, self.quiet = batch_window, quiet
         self.status: tuple[str, str] = ("ok", "")
         self._queue: asyncio.Queue | None = None
@@ -190,7 +196,7 @@ class Dispatcher:
             await self.deliver(*alert("summary", n=len(notes)))
         else:
             for kind, t in notes:
-                await self.deliver(*alert(kind, t))
+                await self.deliver(*alert(kind, t, reporter_name=self.names.get(t.reporter_id, t.reporter_id)))
 
     async def deliver(self, payload: dict, collapse: str):
         devices = self.store.devices()
