@@ -300,8 +300,10 @@ current probes if the fetch fails.
 Device registration for push (the read token's holder only):
 `POST /v1/devices {token, environment}` and `DELETE /v1/devices/{id}`, as in
 Parley (`environment` is `sandbox` or `production`; a `410` from APNs forgets
-the device). The push payload carries a fixed alert and the check's id, never
-the message text, because pushes pass through Apple.
+the device). The push payload carries a fixed alert and the reporter's and
+check's ids, never the message text, because pushes pass through Apple. Changes
+within 5 seconds are batched, more than three become one summary, and the same
+check is not pushed again for 15 minutes.
 
 ### 8.2 Read (the app, the widget, and nothing else)
 
