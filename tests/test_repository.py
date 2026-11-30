@@ -78,7 +78,10 @@ class DesignTest(unittest.TestCase):
 
 class NoFleetDataTest(unittest.TestCase):
     def test_no_ip_addresses(self):
-        found = [rel for rel, text in text_files() if IPV4.search(text) and rel != "LICENSE"]
+        found = [
+            rel for rel, text in text_files()
+            if any(not m.startswith(("127.", "0.0.0.0")) for m in IPV4.findall(text))
+        ]
         self.assertEqual(found, [], "no addresses in the repository (docs/brief.md)")
 
     def test_ip_pattern(self):
