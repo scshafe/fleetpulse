@@ -1,0 +1,69 @@
+# The Xcode project is generated from this spec (XcodeGen) and not committed:
+#   xcodegen generate --spec ios/project.yml
+# No team id, signing identity or provisioning profile is in git. A signed build
+# passes the team on the command line (docs/air-build.md); CI builds unsigned.
+name: Fleetpulse
+options:
+  bundleIdPrefix: com.scshafe
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+packages:
+  FleetpulseKit:
+    path: FleetpulseKit
+  ScshafeIOS:
+    url: https://github.com/scshafe/scshafe-ios
+    exactVersion: 0.1.0-rc.1
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Fleetpulse:
+    type: application
+    platform: iOS
+    sources: [App, Shared]
+    dependencies:
+      - package: FleetpulseKit
+      - package: ScshafeIOS
+        product: ScshafeTokens
+      - package: ScshafeIOS
+        product: ScshafeComponents
+      - target: FleetpulseWidget
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.scshafe.fleetpulse
+        CODE_SIGN_ENTITLEMENTS: App/App.entitlements
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_CFBundleDisplayName: fleetpulse
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+  FleetpulseWidget:
+    type: app-extension
+    platform: iOS
+    sources: [Widget, Shared]
+    dependencies:
+      - package: FleetpulseKit
+      - package: ScshafeIOS
+        product: ScshafeTokens
+    info:
+      path: Widget/Info.plist
+      properties:
+        CFBundleDisplayName: fleetpulse
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.scshafe.fleetpulse.widget
+        CODE_SIGN_ENTITLEMENTS: Widget/Widget.entitlements
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: YES
+schemes:
+  Fleetpulse:
+    build:
+      targets:
+        Fleetpulse: all
