@@ -31,7 +31,7 @@ def T(check="c1", to="failing", frm="ok", reporter="demo-a"):
 def parts():
     store, fake, now = Store(":memory:"), FakeApns(), Now()
     store.add_device("d" * 64, "sandbox", 0)
-    return store, fake, now, Dispatcher(store, fake, now, batch_window=0)
+    return store, fake, now, Dispatcher(store, fake, now, batch_window=0, names={"demo-a": "Demo Mailer"})
 
 
 async def test_a_failing_check_is_pushed_with_fixed_text_never_its_message(parts):
@@ -39,8 +39,9 @@ async def test_a_failing_check_is_pushed_with_fixed_text_never_its_message(parts
     await d.process([T()])
     assert len(fake.sent) == 1
     payload = fake.sent[0]["payload"]
-    assert payload["aps"]["alert"]["body"] == "A check is failing"
+    assert payload["aps"]["alert"]["body"] == "Demo Mailer: A check is failing"
     assert "msg" not in json.dumps(payload) and payload["check"] == "c1"
+    assert "c1" not in json.dumps(payload["aps"])  # the check's name stays out of the text
     assert fake.sent[0]["collapse"] == "demo-a.c1"
     assert d.health() == ("ok", "")
 
@@ -50,7 +51,7 @@ async def test_stale_is_pushed_but_warning_and_ok_are_not(parts):
     await d.process([T(to="warning"), T(check="c2", to="ok", frm="stale")])
     assert fake.sent == []
     await d.process([T(check="c3", to="stale")])
-    assert fake.sent[0]["payload"]["aps"]["alert"]["body"] == "A check has gone silent"
+    assert fake.sent[0]["payload"]["aps"]["alert"]["body"] == "Demo Mailer: A check has gone silent"
 
 
 async def test_the_same_check_is_not_pushed_again_within_15_minutes(parts):
@@ -71,7 +72,7 @@ async def test_recovery_is_pushed_once_and_only_after_a_push(parts):
     await d.process([T(to="ok", frm="failing")])
     await d.process([T(to="ok", frm="failing")])
     kinds = [s["payload"]["aps"]["alert"]["body"] for s in fake.sent]
-    assert kinds == ["A check is failing", "A check recovered"]
+    assert kinds == ["Demo Mailer: A check is failing", "Demo Mailer: A check recovered"]
 
 
 async def test_flapping_inside_the_quiet_period_still_gets_its_recovery(parts):
@@ -82,7 +83,7 @@ async def test_flapping_inside_the_quiet_period_still_gets_its_recovery(parts):
     await d.process([T()])                            # bad again, quiet: no push
     await d.process([T(to="ok", frm="failing")])      # but its recovery is pushed
     kinds = [s["payload"]["aps"]["alert"]["body"] for s in fake.sent]
-    assert kinds == ["A check is failing", "A check recovered", "A check recovered"]
+    assert kinds == ["Demo Mailer: A check is failing", "Demo Mailer: A check recovered", "Demo Mailer: A check recovered"]
 
 
 async def test_many_changes_at_once_are_one_summary(parts):
@@ -91,6 +92,13 @@ async def test_many_changes_at_once_are_one_summary(parts):
     assert len(fake.sent) == 1
     assert fake.sent[0]["payload"]["aps"]["alert"]["body"] == "6 checks changed"
     assert "check" not in fake.sent[0]["payload"]
+
+
+async def test_a_reporter_without_a_name_is_shown_by_its_id(parts):
+    store, fake, now, _ = parts
+    d = Dispatcher(store, fake, now, batch_window=0)
+    await d.process([T(reporter="demo-x")])
+    assert fake.sent[0]["payload"]["aps"]["alert"]["body"] == "demo-x: A check is failing"
 
 
 async def test_no_device_registered_is_a_warning_not_silence():

@@ -19,7 +19,8 @@ def build(config: Config, *, apns=None, store: Store | None = None, tick: bool =
     service = Service(config, store or Store(config.db_path))
     dispatcher = None
     if config.push.key_path or apns is not None:
-        dispatcher = Dispatcher(service.store, apns or ApnsClient(config.push))
+        dispatcher = Dispatcher(service.store, apns or ApnsClient(config.push),
+                               names={r.id: r.name for r in config.reporters.values()})
         service.on_transition = dispatcher.submit
         if "push" in service.reporters["fleetpulse"].checks:  # declared only with a real [push]
             service.self_status["push"] = dispatcher.health

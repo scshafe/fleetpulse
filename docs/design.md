@@ -300,8 +300,9 @@ current probes if the fetch fails.
 Device registration for push (the read token's holder only):
 `POST /v1/devices {token, environment}` and `DELETE /v1/devices/{id}`, as in
 Parley (`environment` is `sandbox` or `production`; a `410` from APNs forgets
-the device). The push payload carries a fixed alert and the reporter's and
-check's ids, never the message text, because pushes pass through Apple. Changes
+the device). The push payload carries a fixed alert prefixed with the reporter's display
+name (D3), and the reporter's and check's ids, never the check's name or
+message text, because pushes pass through Apple. Changes
 within 5 seconds are batched, more than three become one summary, and the same
 check is not pushed again for 15 minutes.
 
@@ -499,7 +500,7 @@ their timestamps, and the numbers go into this document.
 
 **A. A check says `failing` (a backup job fails).**
 Job → `PUT /v1/report` → ingest stores it and records a transition → the
-server sends an APNs alert (fixed text, the check's id) → the owner's phone
+server sends an APNs alert (fixed text with the reporter's name, the check's id) → the owner's phone
 shows it at once. The snapshot carries it to the app and, at its next refresh,
 the widget.
 
@@ -702,7 +703,11 @@ server side is built and tested against a fake APNs until it is placed (M2, M5).
 Design consequences: the push sender and device registration (sections 7, 8.1),
 notification handling in the app (section 9), the failure path (section 11), and
 the entitlement in the build (section 14). The pushed text is fixed and never
-carries a check's message, because pushes pass through Apple. Cost: the
+carries a check's name or message, because pushes pass through Apple.
+**Decided 2026-11-30 (follow-up): the push shows the reporter's name** (its
+display name from the configuration), as "<reporter>: A check is failing"; only
+the reporter's name, never the check's name or detail. A summary push names no
+reporter. Cost: the
 backend holds a push key and device tokens; and the push cannot fire when the
 backend itself is down (D5). Alternatives (not chosen): overview only, with
 alarms on Telegram (the recommendation); both Telegram and APNs.
