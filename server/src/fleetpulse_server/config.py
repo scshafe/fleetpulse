@@ -203,6 +203,9 @@ def parse(data: dict) -> Config:
 
     praw = data.get("push", {})
     push = Push(praw.get("key_path"), praw.get("key_id"), praw.get("team_id"), praw.get("topic"))
+    given = [v for v in (push.key_path, push.key_id, push.team_id, push.topic) if v]
+    if given and len(given) != 4:
+        problems.append("push: key_path, key_id, team_id and topic are all needed, or none (push off)")
 
     if problems:
         raise ConfigError(problems)

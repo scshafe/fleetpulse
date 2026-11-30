@@ -111,6 +111,20 @@ def build_app(service: Service, *, tick: bool = True, extra_startup=None) -> Sta
         except Refused as refused:
             return error(refused.status, refused.error)
 
+    async def probes(request):
+        token = auth.who(request)
+        if token is None:
+            return error(401, "unauthorized")
+        if token.role != "prober":
+            return error(403, "this token cannot fetch probes")
+        mine = [
+            {"reporter": r.id, "check": c.id, "kind": c.probe.kind, "every": c.probe.every,
+             "timeout": c.probe.timeout, "params": c.probe.params}
+            for r in service.config.reporters.values() if r.enabled
+            for c in r.checks.values() if c.probe and c.probe.runner == token.id
+        ]
+        return JSONResponse({"probes": mine})
+
     async def devices_add(request):
         _, denied = reader(request)
         if denied:
@@ -166,15 +180,9 @@ def build_app(service: Service, *, tick: bool = True, extra_startup=None) -> Sta
         Route("/healthz", healthz),
         Route("/v1/report", report, methods=["PUT"]),
         Route("/v1/overview", overview),
+        Route("/v1/probes", probes),
         Route("/v1/checks/{reporter}/{check}/history", history),
         Route("/v1/devices", devices_add, methods=["POST"]),
         Route("/v1/devices/{id}", devices_remove, methods=["DELETE"]),
     ]
     return Starlette(routes=routes, lifespan=lifespan)
-
-
-def make(config: Config, **kwargs):
-    from .store import Store
-
-    service = Service(config, Store(config.db_path))
-    return service, build_app(service, **kwargs)

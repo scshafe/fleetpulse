@@ -17,3 +17,7 @@ uv run pytest
 The real configuration (reporters, checks, token hashes) lives outside this
 repository. `fleetpulse.example.toml` is a made-up example. The image is built
 from the repository root: `docker build -t fleetpulse-server .`.
+
+`fleetpulse-prober` is the remote prober: it runs on the machine that can reach
+a target, fetches its probes from the backend (`GET /v1/probes`) and reports
+over `PUT /v1/report` with its own token (`--backend URL --token-file PATH`).

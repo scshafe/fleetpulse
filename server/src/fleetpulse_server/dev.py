@@ -9,9 +9,9 @@ from __future__ import annotations
 import asyncio
 
 from .api import build_app, digest
+from .push import FakeApns
+from .runtime import build
 from .config import Config, parse
-from .service import Service
-from .store import Store
 
 DEV_READER = "dev-reader-token"
 DEV_FEEDER = "dev-feeder-token"
@@ -43,8 +43,11 @@ def dev_config() -> Config:
     })
 
 
+async def _fake_probe(probe):
+    return "ok", "ok, 12 ms"
+
+
 def make_dev(config: Config):
-    service = Service(config, Store(":memory:"))
 
     async def feed():
         async def loop():
@@ -59,4 +62,5 @@ def make_dev(config: Config):
                 await asyncio.sleep(10)
         return [asyncio.create_task(loop())]
 
-    return service, build_app(service, extra_startup=feed)
+    service, app, _ = build(config, apns=FakeApns(), probe_run=_fake_probe, extra_tasks=feed)
+    return service, app

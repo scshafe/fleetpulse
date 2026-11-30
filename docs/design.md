@@ -291,6 +291,12 @@ Authorization: Bearer <reporter token>
 - Idempotent: the same body twice is harmless; reports carry no sequence.
 - Limits: 64 KB body.
 
+Probe assignments (prober tokens only): `GET /v1/probes` returns the probes
+the central configuration assigns to that prober (reporter, check, kind, period,
+timeout, parameters). A remote prober learns its work from here, so the
+configuration stays in one place; it refreshes every 5 minutes and keeps its
+current probes if the fetch fails.
+
 Device registration for push (the read token's holder only):
 `POST /v1/devices {token, environment}` and `DELETE /v1/devices/{id}`, as in
 Parley (`environment` is `sandbox` or `production`; a `410` from APNs forgets
