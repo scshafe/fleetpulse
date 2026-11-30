@@ -1,0 +1,24 @@
+# Fleet data never enters git (docs/brief.md): it lives outside the repository.
+/data/
+data/
+.env
+*.log
+
+# Signing and push material
+*.p8
+*.p12
+*.mobileprovision
+
+# Python (repository tests)
+__pycache__/
+*.py[cod]
+.venv/
+
+# Xcode and Swift
+xcuserdata/
+DerivedData/
+*.xcuserstate
+.build/
+.swiftpm/
+
+.DS_Store
