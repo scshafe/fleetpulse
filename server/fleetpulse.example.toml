@@ -1,0 +1,61 @@
+# An example configuration with MADE-UP reporters. The real file lives outside
+# this repository (docs/design.md D7); copy this one and replace everything.
+# Validate with: fleetpulse-server check --config <file>
+
+[server]
+db_path = "/data/fleetpulse.sqlite3"
+retention_days = 90
+
+# [push]  # fill in once the owner has placed the APNs key (never in git)
+# key_path = "/run/secrets/apns-key.p8"
+# key_id = "ABCDE12345"
+# team_id = "ABCDE12345"
+# topic = "com.example.fleetpulse"
+
+[[reporter]]
+id = "demo-mailer"
+name = "Demo mailer"
+kind = "heartbeat"
+group = "demo"
+interval = 600            # it reports every 10 minutes; fresh_for defaults to 3x
+
+  [[reporter.check]]
+  id = "mail-checked"
+  name = "Mail checked in the last hour"
+  description = "the mailer fetched mail within the last hour"
+
+  [[reporter.check]]
+  id = "backup-done"
+  name = "Last backup finished"
+  description = "the nightly backup completed"
+  fresh_for = 93600       # a daily job: 26 hours, not minutes
+
+[[reporter]]
+id = "demo-sandbox"
+name = "Demo sandbox"
+kind = "probe"
+group = "sandbox"
+
+  [[reporter.check]]
+  id = "reachable"
+  name = "Answers from outside"
+  description = "its health endpoint answers"
+  probe = { kind = "http", url = "http://sandbox.invalid/health", every = 60, timeout = 5, runner = "sandbox-host" }
+
+# Tokens: make one with `fleetpulse-server token`; only the hash goes here.
+[[token]]
+id = "phone"
+role = "reader"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[[token]]
+id = "demo-mailer"
+role = "reporter"
+reporters = ["demo-mailer"]
+sha256 = "1111111111111111111111111111111111111111111111111111111111111111"
+
+[[token]]
+id = "sandbox-host"
+role = "prober"
+reporters = ["demo-sandbox"]
+sha256 = "2222222222222222222222222222222222222222222222222222222222222222"

@@ -1,0 +1,6 @@
+server/.venv
+**/__pycache__
+.git
+ios
+tests
+docs

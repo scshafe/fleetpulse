@@ -1,9 +1,19 @@
 # server
 
 The backend: it collects the statuses, notices a reporter that has gone
-quiet, and serves the interface the app reads.
+quiet, and serves the interface the app reads. Design:
+[docs/design.md](../docs/design.md) (sections 4 to 8).
 
-Placeholder. Nothing is built here until the owner accepts the design
-(`docs/design.md`). Whether it is a service of our own or an existing
-open-source tool behind our own interface is an open question in
-[docs/brief.md](../docs/brief.md).
+Python 3.12, Starlette, SQLite, built with uv.
+
+```sh
+cd server
+uv run fleetpulse-server dev            # made-up reporters, fixed public dev tokens, in memory
+uv run fleetpulse-server check --config fleetpulse.example.toml
+uv run fleetpulse-server token          # a token, and the hash for the configuration
+uv run pytest
+```
+
+The real configuration (reporters, checks, token hashes) lives outside this
+repository. `fleetpulse.example.toml` is a made-up example. The image is built
+from the repository root: `docker build -t fleetpulse-server .`.
